@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "crypto";
 import session from "express-session";
 import connectPg from "connect-pg-simple";
 import passport from "passport";
@@ -14,6 +15,22 @@ declare global {
   }
 }
 
+// Embedded views are read-only. These are the only writes an embedded page
+// legitimately makes: loading a Power Trends country that isn't cached yet
+// (forceRefresh is ignored for embeds, see routes.ts) and drawing isochrones
+// on the map. Paths are relative to the /api mount.
+const EMBED_WRITE_ALLOWLIST = new Set([
+  "POST /power-trends/generate",
+  "POST /ors/isochrones",
+]);
+
+function tokenMatches(given: unknown, secret: string): boolean {
+  if (typeof given !== "string") return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(secret);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 /**
  * Middleware that must be registered BEFORE the session auth check.
  * When a valid ?embed=<token> is present on a GET request, sets
@@ -23,16 +40,19 @@ declare global {
  */
 export const embedBypass: RequestHandler = (req, _res, next) => {
   const secret = process.env.EMBED_TOKEN;
-  if (
-    secret &&
-    (req.query.embed as string | undefined) === secret
-  ) {
-    req.isEmbed = true;
-    // Satisfy passport's req.user slot with a read-only viewer identity.
-    // Cast needed because the real User type has additional DB fields.
-    (req as any).user = { id: "embed-viewer", role: "viewer" };
-    console.log(`[AUTH] Embed viewer | ${req.method} ${req.path}`);
+  if (!secret || !tokenMatches(req.query.embed, secret)) return next();
+
+  const isRead = req.method === "GET" || req.method === "HEAD";
+  if (!isRead && !EMBED_WRITE_ALLOWLIST.has(`${req.method} ${req.path}`)) {
+    // Not an embed-permitted call: fall through to normal session auth.
+    return next();
   }
+
+  req.isEmbed = true;
+  // Satisfy passport's req.user slot with a read-only viewer identity.
+  // Cast needed because the real User type has additional DB fields.
+  (req as any).user = { id: "embed-viewer", role: "viewer" };
+  console.log(`[AUTH] Embed viewer | ${req.method} ${req.path}`);
   next();
 };
 
