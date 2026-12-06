@@ -32,7 +32,7 @@ export async function registerRoutes(
   app.post(api.powerTrends.generate.path, isAuthenticated, async (req, res) => {
     try {
       const { country } = z.object({ country: z.string() }).parse(req.body);
-      const forceRefresh = req.query.forceRefresh === 'true';
+      const forceRefresh = req.query.forceRefresh === 'true' && !req.isEmbed; // embeds get the cached copy; only signed-in users can force a paid regeneration
 
       if (!GIGLABS_COUNTRIES.includes(country as any)) {
         return res.status(400).json({ message: "Invalid country selection" });
